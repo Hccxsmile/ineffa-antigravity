@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="dark">
+<title>伊涅芙 · Antigravity</title>
+<script>
+  const openingParams = new URLSearchParams(location.search);
+  if (openingParams.get('floating') === '1') document.documentElement.dataset.iaFloating = '';
+</script>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  html:not([data-ia-floating]) body:not([data-ia-mounted]) {
+    background: radial-gradient(ellipse at 72% 24%, #223b50, transparent 70%), #0c1627;
+  }
+</style>
+<link rel="stylesheet" href="scene.css">
+</head>
+<body>
+<script src="iris.js"></script>
+<script src="scene.js"></script>
+<script>
+(async () => {
+  const host = window.chrome?.webview;
+  const send = message => host?.postMessage(message);
+  const params = openingParams;
+  const skip = () => host ? send('skip') : window.revealOpening?.();
+  addEventListener('keydown', event => { if (event.key === 'Escape') skip(); });
+  const loading = ineffaScene(document.body, {
+    floating: params.get('floating') === '1',
+    ambientUrl: '../assets/ineffa-daily.jpg',
+    clipUrl: params.get('clip') === '0' ? '' : '../assets/ineffa-awakening.mp4',
+    signature: { motion: '../assets/ineffa-signature.apng', still: '../assets/ineffa-signature.png' },
+    onSkip: skip,
+    onDrag: host ? () => send('drag') : undefined,
+    onAwake: () => send('awake'),
+    onDone: () => send('done'),
+  });
+  if (document.body.querySelector(':scope > .ia-stage')) document.body.dataset.iaMounted = '';
+  const scene = await loading;
+  window.beginOpening = () => scene.start();
+  window.showOpeningWait = () => scene.showWaiting();
+  window.revealOpening = () => scene.reveal();
+  window.__ineffaScene = scene;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    send(scene.quiet ? 'ready-reduced' : 'ready');
+    if (!host && params.get('autostart') !== '0') scene.start();
+  }));
+})();
+</script>
+</body>
+</html>

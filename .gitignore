@@ -1,0 +1,7 @@
+/build/
+/dist/
+/node_modules/
+*.download
+
+# Promo-video capture scripts (depend on a separate local project)
+/tools/dev/promo/

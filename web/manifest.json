@@ -1,0 +1,10 @@
+{
+  "comment": "Files the launcher injects into Antigravity, in order. Edit freely; no rebuild needed.",
+  "scripts": ["iris.js", "birgitta.js", "scene.js", "overdrive.js", "serene.js", "runtime.js"],
+  "styles": {
+    "css": "theme.css",
+    "sceneCss": "scene.css",
+    "overdriveCss": "overdrive.css",
+    "sereneCss": "serene.css"
+  }
+}
