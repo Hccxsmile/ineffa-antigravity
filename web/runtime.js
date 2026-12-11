@@ -248,7 +248,7 @@ async function ineffaRuntime(boot) {
     if (next !== panel) {
       panelObserver?.disconnect();
       panel = next;
-      if (panel) { panelObserver = new ResizeObserver(syncFrame); panelObserver.observe(panel); }
+      if (panel) { panelObserver = new ResizeObserver(() => { syncFrame(); syncControls?.(); }); panelObserver.observe(panel); }
     }
     const r = panel?.getBoundingClientRect();
     const box = frameBox = r && r.width > 40 && r.height > 40
@@ -917,12 +917,6 @@ async function ineffaRuntime(boot) {
       const pressed = String(btn.dataset.mode === mode);
       if (btn.getAttribute('aria-pressed') !== pressed) btn.setAttribute('aria-pressed', pressed);
     }
-    let right = 150, top = 4;
-    try {
-      const wco = navigator.windowControlsOverlay;
-      const rect = wco?.visible && wco.getTitlebarAreaRect?.();
-      if (rect && rect.width > 0) { right = innerWidth - rect.right + 10; top = rect.y + Math.max(0, (rect.height - 22) / 2); }
-    } catch {}
     const blocked = [...document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"]')]
       .some(node => !node.matches('#ineffa-replay, #ineffa-settings') && visible(node)
         && getComputedStyle(node).visibility === 'visible'
@@ -930,6 +924,106 @@ async function ineffaRuntime(boot) {
     const hidden = blocked || Boolean(document.getElementById('ineffa-replay'));
     if (hidden) settings.close();
     controls.hidden = hidden;
+    if (hidden) return;
+
+    const menuBar = root.querySelector('[data-testid="title-menu-bar"]');
+    const menuRect = menuBar && visible(menuBar) ? menuBar.getBoundingClientRect() : null;
+    const hasMenuBar = Boolean(menuRect && menuRect.height > 0 && menuRect.top <= 4);
+    const unified = !hasMenuBar;
+    controls.toggleAttribute('data-unified', unified);
+
+    const ctrlHeight = controls.offsetHeight || (unified ? 26 : 22);
+    const ctrlWidth = controls.offsetWidth || 184;
+    let right = 150, top = 4;
+    let bandTop = 0, bandBottom = 30;
+    let minLeft = innerWidth;
+    let wcoApplied = false;
+    try {
+      const wco = navigator.windowControlsOverlay;
+      const rect = wco?.visible && wco.getTitlebarAreaRect?.();
+      if (rect && rect.width > 0) {
+        minLeft = Math.min(minLeft, rect.right);
+        bandTop = rect.y;
+        bandBottom = rect.y + rect.height;
+        right = innerWidth - rect.right + 10;
+        top = rect.y + Math.max(0, (rect.height - ctrlHeight) / 2);
+        wcoApplied = true;
+      }
+    } catch {}
+
+    if (hasMenuBar) {
+      if (!wcoApplied) {
+        const cwc = root.querySelector('[data-testid="custom-window-controls"]');
+        const cr = cwc && visible(cwc) ? cwc.getBoundingClientRect() : null;
+        if (cr && cr.width > 0 && cr.top < menuRect.bottom) right = innerWidth - cr.left + 10;
+        top = menuRect.top + Math.max(0, (menuRect.height - ctrlHeight) / 2);
+      }
+    } else {
+      // Unified single-row titlebar (e.g. custom window controls enabled, no separate menu bar):
+      // align vertically with the topbar buttons and clear the contiguous right-side toolbar cluster.
+      const header = root.querySelector('[data-testid="custom-window-controls"]')
+        || root.querySelector('[data-testid="window-controls-reserve"]')
+        || root.querySelector('[data-main-content-header]');
+      const headerRect = header && visible(header) ? header.getBoundingClientRect() : null;
+      if (headerRect && headerRect.height > 0 && headerRect.top <= 8) {
+        bandTop = headerRect.top;
+        bandBottom = headerRect.bottom;
+      }
+      const candidates = [];
+      const seen = new Set();
+      const collect = node => {
+        if (!node || seen.has(node) || !visible(node)) return;
+        seen.add(node);
+        const r = node.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return;
+        if (r.bottom <= bandTop + 2 || r.top >= bandBottom - 2) return;
+        if (r.right > innerWidth + 2 || r.left < 0) return;
+        candidates.push({ node, r, used: false });
+      };
+      for (const sel of [
+        '[data-testid="custom-window-controls"]',
+        '[data-testid="window-controls-reserve"]',
+        '[data-testid="pane-titlebar-toolbar"]',
+        '[data-testid="toggle-aux-sidebar"]',
+        '[data-testid="toggle-maximize-pane"]',
+        '[data-testid="toggle-overview-panel"]',
+        '[data-testid="titlebar-more-actions"]',
+      ]) {
+        for (const node of root.querySelectorAll(sel)) collect(node);
+      }
+      for (const btn of root.querySelectorAll('button, [role="button"]')) {
+        if (btn.closest('[data-testid="title-menu-bar"]')) continue;
+        const r = btn.getBoundingClientRect();
+        if (r.left > innerWidth * 0.5 && r.top >= bandTop - 2 && r.bottom <= bandBottom + 4) collect(btn);
+      }
+      candidates.sort((a, b) => b.r.right - a.r.right);
+      let changed = true;
+      let alignCenterY = null;
+      while (changed) {
+        changed = false;
+        for (const item of candidates) {
+          if (item.used) continue;
+          if (item.r.right >= minLeft - 24) {
+            item.used = true;
+            if (item.r.left < minLeft) {
+              minLeft = item.r.left;
+              changed = true;
+            }
+            if (alignCenterY === null
+              && !item.node.closest('[data-testid="custom-window-controls"]')
+              && item.node.matches('button, [role="button"], [data-testid="pane-titlebar-toolbar"]')) {
+              alignCenterY = (item.r.top + item.r.bottom) / 2;
+            }
+          }
+        }
+      }
+      if (minLeft < innerWidth) right = innerWidth - minLeft + 10;
+      if (alignCenterY !== null) top = alignCenterY - ctrlHeight / 2;
+      else if (headerRect) top = headerRect.top + Math.max(0, (headerRect.height - ctrlHeight) / 2);
+    }
+
+    right = Math.max(10, Math.min(right, Math.max(10, innerWidth - ctrlWidth - 10)));
+    top = Math.max(2, top);
     controls.style.right = Math.round(right) + 'px';
     controls.style.top = Math.round(top) + 'px';
     controls.style.setProperty('--ia-controls-right', controls.style.right);
@@ -1309,7 +1403,7 @@ function ineffaSettings({ html, el, on, opening, notifyHost, onChange }) {
       </fieldset>
       <div class="ia-settings-footer">
         <button type="button" class="ia-settings-replay">${replayIcon}重播开幕</button>
-        <p>伊涅芙 · Antigravity 2.0.0</p>
+        <p>伊涅芙 · Antigravity 2.0.1</p>
       </div>`);
     const first = panel.querySelector('#ineffa-opening');
     for (const input of panel.querySelectorAll('input')) {

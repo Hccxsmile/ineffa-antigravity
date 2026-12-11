@@ -23,7 +23,7 @@ namespace Ineffa
     /// </summary>
     internal static class Program
     {
-        public const string Version = "2.0.0";
+        public const string Version = "2.0.1";
         const string Title = "伊涅芙 · Antigravity";
         public static readonly string DataDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IneffaAntigravity");
