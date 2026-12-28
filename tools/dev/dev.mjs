@@ -49,7 +49,7 @@ while (Date.now() - t0 < 40000 && !port) {
 const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
 let page;
 while (Date.now() - t0 < 60000 && !page) {
-  page = browser.contexts().flatMap(c => c.pages()).find(p => /^https:\/\/127\.0\.0\.1:\d+\//.test(p.url()));
+  page = browser.contexts().flatMap(c => c.pages()).find(p => /^https?:\/\/127\.0\.0\.1:\d+\//.test(p.url()));
   if (!page) await wait(400);
 }
 await page.waitForSelector('.surface-composer', { timeout: 40000 }).catch(() => {});

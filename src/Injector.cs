@@ -16,7 +16,7 @@ namespace Ineffa
     /// </summary>
     internal sealed class Injector
     {
-        static readonly Regex PageUrl = new Regex(@"^https://127\.0\.0\.1:\d+/(?:(?:c|s|customizations|settings|artifact|onboarding)(?:/[^?#]*)?)?(?:[?#]|$)");
+        static readonly Regex PageUrl = new Regex(@"^https?://127\.0\.0\.1:\d+/(?:(?:c|s|customizations|settings|artifact|onboarding)(?:/[^?#]*)?)?(?:[?#]|$)");
         static readonly Regex TargetId = new Regex("^[A-Za-z0-9-]+$");
 
         readonly Process client;

@@ -1,6 +1,6 @@
 {
   "name": "ineffa-antigravity",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "private": true,
   "description": "Dev tooling only (icon generation). The theme itself needs no Node.js.",
   "license": "MIT",

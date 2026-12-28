@@ -23,7 +23,7 @@ namespace Ineffa
     /// </summary>
     internal static class Program
     {
-        public const string Version = "2.0.1";
+        public const string Version = "2.0.2";
         const string Title = "伊涅芙 · Antigravity";
         public static readonly string DataDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IneffaAntigravity");
@@ -105,60 +105,85 @@ namespace Ineffa
         {
             string key = ShortHash(profileDir.ToLowerInvariant());
             int code = 0;
-            bool launchLock;
-            using (var launching = new Mutex(true, @"Local\IneffaAntigravity.Launch." + key, out launchLock))
+            Mutex session = null;
+            bool sessionOwned = false;
+            try
             {
-                if (!launchLock)
+                // Keep the launch mutex only for the pre-session handshake so subsequent taskbar clicks
+                // can reach the wake-themed path instead of seeing createdNew=false for the whole session.
+                using (var launching = new Mutex(false, @"Local\IneffaAntigravity.Launch." + key))
                 {
-                    Log.Write("duplicate-click");
-                    return 0;
-                }
-                // A themed session for this profile already runs: just bring Antigravity forward.
-                bool sessionFree;
-                var session = new Mutex(true, @"Local\IneffaAntigravity.Session." + key, out sessionFree);
-                if (!sessionFree)
-                {
-                    session.Dispose();
-                    Log.Write("wake-themed");
-                    if (!fixture) StartPlain(passThrough);
-                    return 0;
-                }
-                try
-                {
-                    var running = FindMainClient();
-                    if (running != null)
+                    if (!TryAcquire(launching))
                     {
-                        bool updated = Regex.IsMatch(running.CommandLine, @"(^|\s)--updated(\s|$)");
-                        var answer = MessageBox.Show(
-                            (updated ? "Antigravity 刚刚完成更新，正以原版界面运行。" : "Antigravity 正以原版界面运行。")
-                            + "\n\n要重新启动它并换上伊涅芙主题吗？\n（选择“否”会直接切换到已打开的窗口）",
-                            Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1,
-                            MessageBoxOptions.DefaultDesktopOnly);
-                        if (answer != DialogResult.Yes)
+                        Log.Write("duplicate-click");
+                        return 0;
+                    }
+                    try
+                    {
+                        // A themed session for this profile already runs: just bring Antigravity forward.
+                        session = new Mutex(false, @"Local\IneffaAntigravity.Session." + key);
+                        sessionOwned = TryAcquire(session);
+                        if (!sessionOwned)
                         {
-                            Log.Write("wake-unthemed", "pid", running.Pid);
-                            StartPlain(passThrough);
+                            session.Dispose();
+                            session = null;
+                            Log.Write("wake-themed");
+                            if (!fixture)
+                            {
+                                Native.AllowSetForegroundWindow(-1);
+                                StartPlain(passThrough);
+                            }
                             return 0;
                         }
-                        if (!StopClient(running.Pid))
+                        var running = FindMainClient();
+                        if (running != null)
                         {
-                            Log.Write("switch-failed", "pid", running.Pid);
-                            StartPlain(passThrough);
-                            return 0;
+                            bool updated = Regex.IsMatch(running.CommandLine, @"(^|\s)--updated(\s|$)");
+                            var answer = MessageBox.Show(
+                                (updated ? "Antigravity 刚刚完成更新，正以原版界面运行。" : "Antigravity 正以原版界面运行。")
+                                + "\n\n要重新启动它并换上伊涅芙主题吗？\n（选择“否”会直接切换到已打开的窗口）",
+                                Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1,
+                                MessageBoxOptions.DefaultDesktopOnly);
+                            if (answer != DialogResult.Yes)
+                            {
+                                Log.Write("wake-unthemed", "pid", running.Pid);
+                                Native.AllowSetForegroundWindow(running.Pid);
+                                StartPlain(passThrough);
+                                return 0;
+                            }
+                            if (!StopClient(running.Pid))
+                            {
+                                Log.Write("switch-failed", "pid", running.Pid);
+                                Native.AllowSetForegroundWindow(running.Pid);
+                                StartPlain(passThrough);
+                                return 0;
+                            }
                         }
                     }
-                    launching.ReleaseMutex();
-                    code = RunSession(passThrough, noOpening, exitWhenReady);
+                    finally
+                    {
+                        try { launching.ReleaseMutex(); } catch (Exception) { }
+                    }
                 }
-                finally
+                code = RunSession(passThrough, noOpening, exitWhenReady);
+            }
+            finally
+            {
+                if (session != null)
                 {
-                    try { session.ReleaseMutex(); } catch (Exception) { }
+                    if (sessionOwned) { try { session.ReleaseMutex(); } catch (Exception) { } }
                     session.Dispose();
                 }
             }
             // The session lock is released first, so a click during the watch starts a fresh themed session.
             if (code == 0 && !fixture && !exitWhenReady) WatchForUpdateRestart();
             return code;
+        }
+
+        static bool TryAcquire(Mutex mutex)
+        {
+            try { return mutex.WaitOne(0); }
+            catch (AbandonedMutexException) { return true; }
         }
 
         static int RunSession(List<string> passThrough, bool noOpening, bool exitWhenReady)

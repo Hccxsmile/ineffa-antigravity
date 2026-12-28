@@ -10,7 +10,7 @@ async function ineffaRuntime(boot) {
     return current.status();
   }
 
-  const supportedPage = () => location.protocol === 'https:' && location.hostname === '127.0.0.1'
+  const supportedPage = () => (location.protocol === 'https:' || location.protocol === 'http:') && location.hostname === '127.0.0.1'
     && ROUTES.test(location.pathname);
   if (!supportedPage()) return { supported: false };
 
@@ -336,10 +336,6 @@ async function ineffaRuntime(boot) {
     if (h < 14) return '午间运转平稳。需要我先梳理一下上下文吗？';
     if (h < 19) return '下午好。今天的任务，我们一项一项来。';
     return '晚上好。照明已经调柔，静候你的指令。';
-  };
-  const whispers = {
-    serene: ['光学校准完毕，随时可以开始。', '工作区一切正常。', '有不确定的地方，我会先问你。', '需要我帮忙整理这段代码吗？', '休息一下也没关系，我会守着进度。'],
-    overdrive: ['歼灭模式待命中。', '报错已锁定，准备清除。', '火力全开——不过会先跑测试。'],
   };
   const companionLines = [
     ['love', '薇尔琪塔：收到轻拍，好感度 +1'],
@@ -706,35 +702,14 @@ async function ineffaRuntime(boot) {
     if (box && !send.closest(disabledSend)) pulse(box, 'ineffaLaunch', 520);
   }, true);
 
-  // ---------- composer badge, stickers and fault notice ----------
-  let composer, sticker, whisperIndex = 0, whisperTimer;
-  const badgeText = { idle: '待命', working: '工作中', thinking: '演算中', search: '检索中', failed: '已中断' };
-  const mountBadge = box => {
-    if (box.querySelector(':scope > #ineffa-badge')) return;
-    const badge = el('button', { id: 'ineffa-badge', type: 'button', 'aria-label': '伊涅芙状态' });
-    badge.innerHTML = (urls.avatar ? `<img class="ia-avatar" alt="" src="${urls.avatar}">` : ineffaIris('badge', { detail: 'mini' }))
-      + `<span class="ineffa-birgitta ia-badge-robot" data-expression="failed" aria-hidden="true">${ineffaBirgitta('badge-fault', { compact: true })}</span>`
-      + '<span class="ia-label">伊涅芙</span><span class="ia-dot" aria-hidden="true"></span>';
-    const whisper = el('div', { id: 'ineffa-whisper', role: 'status' });
-    badge.addEventListener('mousedown', e => e.preventDefault());
-    badge.addEventListener('click', () => {
-      const pool = whispers[mode];
-      whisper.textContent = pool[whisperIndex++ % pool.length];
-      whisper.dataset.visible = '';
-      cancel(whisperTimer);
-      whisperTimer = later(3200, () => delete whisper.dataset.visible);
-      pulse(box, 'ineffaPing', 680);
-    });
-    box.append(whisper, badge);
-  };
+  // ---------- composer stickers and fault notice ----------
+  let composer, sticker;
   const clearComposer = box => {
     sticker?.remove();
     sticker = undefined;
     if (!box) return;
-    box.querySelector(':scope > #ineffa-badge')?.remove();
-    box.querySelector(':scope > #ineffa-whisper')?.remove();
     box.querySelector('#ineffa-fault')?.remove();
-    for (const key of ['ineffaActivity', 'ineffaTyping', 'ineffaLaunch', 'ineffaPing']) delete box.dataset[key];
+    for (const key of ['ineffaActivity', 'ineffaTyping', 'ineffaLaunch']) delete box.dataset[key];
   };
   const syncActivity = ({ state, anchor }) => {
     // Sticker beside the native "Thinking" / "Searching" label.
@@ -754,11 +729,6 @@ async function ineffaRuntime(boot) {
       const flag = state === 'thinking' || state === 'search' || state === 'failed' ? state : '';
       if ((composer.dataset.ineffaActivity || '') !== flag) {
         if (flag) composer.dataset.ineffaActivity = flag; else delete composer.dataset.ineffaActivity;
-      }
-      const badge = composer.querySelector(':scope > #ineffa-badge');
-      if (badge) {
-        if (badge.dataset.state !== state) badge.dataset.state = state;
-        setText(badge.querySelector('.ia-label'), `伊涅芙 · ${badgeText[state] || badgeText.idle}`);
       }
       const card = composer.querySelector('.surface-composer-card') || composer;
       let fault = composer.querySelector('#ineffa-fault');
@@ -1053,7 +1023,6 @@ async function ineffaRuntime(boot) {
       || root.querySelector('.surface-composer');
     if (next !== composer) { clearComposer(composer); composer = next; }
     const view = syncStreamView();
-    if (composer) mountBadge(composer);
     const activity = composer || view ? readActivity(composer, view) : { state: 'idle' };
     const { state, response } = activity;
     const completed = state === 'idle' && busyStates.has(previousActivity?.state)
@@ -1271,7 +1240,6 @@ async function ineffaRuntime(boot) {
       active: html.dataset.ineffa === '1' && document.adoptedStyleSheets.includes(sheet),
       revision: boot.revision,
       composer: Boolean(box && box.querySelector('[contenteditable="true"]')),
-      badge: Boolean(document.getElementById('ineffa-badge')),
       art: Boolean(frame.querySelector('.ia-art.is-ready')),
       mode,
       route: html.dataset.ineffaRoute || '',
