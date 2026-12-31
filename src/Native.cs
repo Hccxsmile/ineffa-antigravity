@@ -147,7 +147,6 @@ namespace Ineffa
         const uint SwpHideWindow = 0x0080;
         const uint SwpAsyncWindowPos = 0x4000;
         const int DwmwaExtendedFrameBounds = 9;
-        static readonly IntPtr HwndTopMost = new IntPtr(-1);
         static readonly IntPtr HwndBottom = new IntPtr(1);
 
         [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int pid);
@@ -270,52 +269,27 @@ namespace Ineffa
             return bounds.Width >= 320 && bounds.Height >= 180;
         }
 
-        public static bool AlignWindowsForReveal(IntPtr overlayHwnd, IntPtr targetHwnd, bool userDragged)
+        public static bool ShiftWindowByDelta(IntPtr targetHwnd, int dx, int dy)
         {
-            if (overlayHwnd == IntPtr.Zero || !IsWindow(overlayHwnd)) return false;
-            if (targetHwnd == IntPtr.Zero || !IsWindow(targetHwnd) || IsIconic(targetHwnd)) return false;
-
-            if (userDragged && !IsZoomed(targetHwnd))
+            if (targetHwnd == IntPtr.Zero || !IsWindow(targetHwnd) || IsIconic(targetHwnd) || IsZoomed(targetHwnd)) return false;
+            if (Math.Abs(dx) <= 2 && Math.Abs(dy) <= 2) return false;
+            RECT wr;
+            if (!GetWindowRect(targetHwnd, out wr)) return false;
+            int w = wr.Right - wr.Left, h = wr.Bottom - wr.Top;
+            int nextLeft = wr.Left + dx;
+            int nextTop = wr.Top + dy;
+            var center = new POINT { X = nextLeft + w / 2, Y = nextTop + h / 2 };
+            IntPtr mon = MonitorFromPoint(center, 2);
+            var mi = new MONITORINFO { Size = Marshal.SizeOf(typeof(MONITORINFO)) };
+            if (mon != IntPtr.Zero && GetMonitorInfo(mon, ref mi))
             {
-                RECT overlayRect;
-                RECT targetWinRect;
-                if (GetWindowRect(overlayHwnd, out overlayRect) && GetWindowRect(targetHwnd, out targetWinRect))
-                {
-                    int insetLeft = 0, insetTop = 0;
-                    int frameW = targetWinRect.Right - targetWinRect.Left;
-                    int frameH = targetWinRect.Bottom - targetWinRect.Top;
-                    RECT targetExt;
-                    if (DwmGetWindowAttribute(targetHwnd, DwmwaExtendedFrameBounds, out targetExt, Marshal.SizeOf(typeof(RECT))) == 0
-                        && (targetExt.Right - targetExt.Left) >= 320 && (targetExt.Bottom - targetExt.Top) >= 180
-                        && Math.Abs(targetExt.Left - targetWinRect.Left) <= 24 && Math.Abs(targetExt.Top - targetWinRect.Top) <= 24)
-                    {
-                        insetLeft = targetExt.Left - targetWinRect.Left;
-                        insetTop = targetExt.Top - targetWinRect.Top;
-                        frameW = targetExt.Right - targetExt.Left;
-                        frameH = targetExt.Bottom - targetExt.Top;
-                    }
-                    int newTargetLeft = overlayRect.Left - insetLeft;
-                    int newTargetTop = overlayRect.Top - insetTop;
-                    SetWindowPos(targetHwnd, IntPtr.Zero, newTargetLeft, newTargetTop, 0, 0,
-                        SwpNoSize | SwpNoZOrder | SwpNoActivate);
-                    if (frameW >= 320 && frameH >= 180
-                        && ((overlayRect.Right - overlayRect.Left) != frameW || (overlayRect.Bottom - overlayRect.Top) != frameH))
-                    {
-                        SetWindowPos(overlayHwnd, HwndTopMost, overlayRect.Left, overlayRect.Top, frameW, frameH,
-                            SwpNoActivate | SwpAsyncWindowPos);
-                    }
-                    return true;
-                }
+                int minL = mi.Work.Left - 8, maxL = Math.Max(minL, mi.Work.Right - w + 8);
+                int minT = mi.Work.Top, maxT = Math.Max(minT, mi.Work.Bottom - h + 8);
+                nextLeft = Math.Max(minL, Math.Min(nextLeft, maxL));
+                nextTop = Math.Max(minT, Math.Min(nextTop, maxT));
             }
-
-            WindowBounds target;
-            if (!TryGetWindowBounds(targetHwnd, out target)) return false;
-            RECT cur;
-            if (GetWindowRect(overlayHwnd, out cur)
-                && cur.Left == target.Left && cur.Top == target.Top && cur.Right == target.Right && cur.Bottom == target.Bottom)
-                return true;
-            return SetWindowPos(overlayHwnd, HwndTopMost, target.Left, target.Top, target.Width, target.Height,
-                SwpNoActivate | SwpAsyncWindowPos);
+            return SetWindowPos(targetHwnd, IntPtr.Zero, nextLeft, nextTop, 0, 0,
+                SwpNoSize | SwpNoZOrder | SwpNoActivate);
         }
 
         // ---------- DWM (transparent opening window) ----------

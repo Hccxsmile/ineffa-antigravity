@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -23,7 +24,7 @@ namespace Ineffa
     /// </summary>
     internal static class Program
     {
-        public const string Version = "2.0.3";
+        public const string Version = "2.0.4";
         const string Title = "伊涅芙 · Antigravity";
         public static readonly string DataDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IneffaAntigravity");
@@ -199,9 +200,9 @@ namespace Ineffa
             Injector injector = null;
             ClientWindowGuard holdGuard = null;
             Process client = null;
-            Func<IntPtr, bool, bool, bool> beforeReveal = (overlayHwnd, animate, dragged) =>
+            Func<IntPtr, bool, Point, bool> beforeReveal = (overlayHwnd, animate, dragDelta) =>
             {
-                return holdGuard != null && holdGuard.RevealUnderOpening(overlayHwnd, !hiddenClient, dragged, boundsCachePath);
+                return holdGuard != null && holdGuard.RevealUnderOpening(overlayHwnd, !hiddenClient, dragDelta, boundsCachePath);
             };
             if (openingAllowed)
             {
@@ -559,7 +560,7 @@ namespace Ineffa
                 try { if (hookThread != null && hookThread.IsAlive) hookThread.Join(300); } catch (Exception) { }
             }
 
-            public bool RevealUnderOpening(IntPtr overlayHwnd, bool shouldShow, bool userDragged, string boundsCachePath)
+            public bool RevealUnderOpening(IntPtr overlayHwnd, bool shouldShow, Point dragDelta, string boundsCachePath)
             {
                 StopHold();
                 if (!shouldShow || revealed) return false;
@@ -570,10 +571,10 @@ namespace Ineffa
                     IntPtr target = Native.IsWindowValid(heldHwnd) ? heldHwnd : Native.FindMainWindow(ownerPid);
                     if (target != IntPtr.Zero)
                     {
-                        if (overlayHwnd != IntPtr.Zero) Native.AlignWindowsForReveal(overlayHwnd, target, userDragged);
+                        bool moved = Native.ShiftWindowByDelta(target, dragDelta.X, dragDelta.Y);
                         SaveLastWindowBounds(client, target, boundsCachePath);
                         Native.RevealWindowNoActivate(target);
-                        Log.Write("client-window-revealed", "hwnd", target.ToInt64(), "heldCount", hideCount, "dragged", userDragged);
+                        Log.Write("client-window-revealed", "hwnd", target.ToInt64(), "heldCount", hideCount, "moved", moved);
                         return hideCount > 0;
                     }
                 }

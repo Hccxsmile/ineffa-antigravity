@@ -25,14 +25,14 @@ namespace Ineffa
 
         readonly string appRoot;
         readonly Func<bool> themeReady;
-        readonly Func<IntPtr, bool, bool, bool> beforeReveal;
+        readonly Func<IntPtr, bool, Point, bool> beforeReveal;
         readonly WebView2 view = new WebView2();
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         readonly Stopwatch age = Stopwatch.StartNew();
         readonly Stopwatch prepareClock = new Stopwatch();
         readonly Stopwatch revealClock = new Stopwatch();
         readonly Point initialLocation;
-        bool playing, quiet, waitingShown, closing, frameExtended, revealPrepared, userDragged;
+        bool playing, quiet, waitingShown, closing, frameExtended, revealPrepared;
         long doneAt = -1;
 
         public string CloseReason { get; private set; }
@@ -51,7 +51,7 @@ namespace Ineffa
             }
         }
 
-        public OpeningWindow(string appRoot, string profileDir, string boundsCachePath, Func<bool> themeReady, Func<IntPtr, bool, bool, bool> beforeReveal)
+        public OpeningWindow(string appRoot, string profileDir, string boundsCachePath, Func<bool> themeReady, Func<IntPtr, bool, Point, bool> beforeReveal)
         {
             this.appRoot = appRoot;
             this.themeReady = themeReady;
@@ -64,7 +64,7 @@ namespace Ineffa
             AutoScaleMode = AutoScaleMode.None;
             ShowInTaskbar = false;
             KeyPreview = true;
-            Bounds = TargetBounds(profileDir, boundsCachePath);
+            Bounds = CompactOpeningBounds(TargetBounds(profileDir, boundsCachePath));
             initialLocation = Location;
             KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Finish("skip", false); };
             view.Dock = DockStyle.Fill;
@@ -151,13 +151,29 @@ namespace Ineffa
             return new Rectangle(screen.Left + (screen.Width - width) / 2, screen.Top + (screen.Height - height) / 2, width, height);
         }
 
+        static Rectangle CompactOpeningBounds(Rectangle targetRect)
+        {
+            var area = Screen.FromRectangle(targetRect).WorkingArea;
+            double scale = Native.ScaleAt(new Point(targetRect.Left + targetRect.Width / 2, targetRect.Top + targetRect.Height / 2));
+            // Compact cinematic card (~960x560 DIP, capped to ~54% of the monitor work area), centered over Antigravity.
+            int maxW = Math.Min((int)Math.Round(960 * scale), (int)Math.Round(area.Width * 0.54));
+            int maxH = Math.Min((int)Math.Round(560 * scale), (int)Math.Round(area.Height * 0.56));
+            int w = Math.Max(Math.Min(640, area.Width), Math.Min(targetRect.Width, maxW));
+            int h = Math.Max(Math.Min(380, area.Height), Math.Min(targetRect.Height, maxH));
+            int cx = targetRect.Left + targetRect.Width / 2;
+            int cy = targetRect.Top + targetRect.Height / 2;
+            int x = Math.Max(area.Left, Math.Min(cx - w / 2, area.Right - w));
+            int y = Math.Max(area.Top, Math.Min(cy - h / 2, area.Bottom - h));
+            return new Rectangle(x, y, w, h);
+        }
+
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
             uint noBorder = 0xFFFFFFFE; // DWMWA_BORDER_COLOR = none
             Native.DwmSetWindowAttribute(Handle, 34, ref noBorder, 4);
-            uint noRound = 1;            // DWMWCP_DONOTROUND
-            Native.DwmSetWindowAttribute(Handle, 33, ref noRound, 4);
+            uint round = 2;             // DWMWCP_ROUND: crisp Win11 rounded corners for the compact card
+            Native.DwmSetWindowAttribute(Handle, 33, ref round, 4);
             uint noBackdrop = 1;         // DWMSBT_NONE
             Native.DwmSetWindowAttribute(Handle, 38, ref noBackdrop, 4);
             var margins = new Native.MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
@@ -230,8 +246,6 @@ namespace Ineffa
                     {
                         Native.ReleaseCapture();
                         Native.SendMessage(Handle, 0x00A1, (IntPtr)2, IntPtr.Zero); // WM_NCLBUTTONDOWN, HTCAPTION
-                        if (Math.Abs(Location.X - initialLocation.X) > 2 || Math.Abs(Location.Y - initialLocation.Y) > 2)
-                            userDragged = true;
                     }
                     break;
             }
@@ -273,7 +287,11 @@ namespace Ineffa
             revealPrepared = true;
             if (beforeReveal != null)
             {
-                try { return beforeReveal(IsHandleCreated ? Handle : IntPtr.Zero, animate, userDragged); }
+                try
+                {
+                    var delta = new Point(Location.X - initialLocation.X, Location.Y - initialLocation.Y);
+                    return beforeReveal(IsHandleCreated ? Handle : IntPtr.Zero, animate, delta);
+                }
                 catch (Exception) { }
             }
             return false;
