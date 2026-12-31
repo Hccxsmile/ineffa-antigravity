@@ -155,9 +155,9 @@ namespace Ineffa
         {
             var area = Screen.FromRectangle(targetRect).WorkingArea;
             double scale = Native.ScaleAt(new Point(targetRect.Left + targetRect.Width / 2, targetRect.Top + targetRect.Height / 2));
-            // Compact cinematic card (~960x560 DIP, capped to ~54% of the monitor work area), centered over Antigravity.
-            int maxW = Math.Min((int)Math.Round(960 * scale), (int)Math.Round(area.Width * 0.54));
-            int maxH = Math.Min((int)Math.Round(560 * scale), (int)Math.Round(area.Height * 0.56));
+            // Balanced cinematic card (~1240x740 DIP, ~1615x964 on 2560x1440@130%, capped at 65%x70% of work area).
+            int maxW = Math.Min((int)Math.Round(1240 * scale), (int)Math.Round(area.Width * 0.65));
+            int maxH = Math.Min((int)Math.Round(740 * scale), (int)Math.Round(area.Height * 0.70));
             int w = Math.Max(Math.Min(640, area.Width), Math.Min(targetRect.Width, maxW));
             int h = Math.Max(Math.Min(380, area.Height), Math.Min(targetRect.Height, maxH));
             int cx = targetRect.Left + targetRect.Width / 2;
