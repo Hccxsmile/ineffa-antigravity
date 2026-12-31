@@ -18,17 +18,21 @@ namespace Ineffa
     internal sealed class OpeningWindow : Form
     {
         const int RevealMs = 440;
+        const int PrepareRevealMs = 160;
         const int WaitHintDelayMs = 300;
         const int NoStartLimitMs = 6000;
         const int HardLimitMs = 16000;
 
         readonly string appRoot;
         readonly Func<bool> themeReady;
+        readonly Func<IntPtr, bool, bool, bool> beforeReveal;
         readonly WebView2 view = new WebView2();
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         readonly Stopwatch age = Stopwatch.StartNew();
+        readonly Stopwatch prepareClock = new Stopwatch();
         readonly Stopwatch revealClock = new Stopwatch();
-        bool playing, quiet, waitingShown, closing, frameExtended;
+        readonly Point initialLocation;
+        bool playing, quiet, waitingShown, closing, frameExtended, revealPrepared, userDragged;
         long doneAt = -1;
 
         public string CloseReason { get; private set; }
@@ -47,10 +51,11 @@ namespace Ineffa
             }
         }
 
-        public OpeningWindow(string appRoot, string profileDir, Func<bool> themeReady)
+        public OpeningWindow(string appRoot, string profileDir, string boundsCachePath, Func<bool> themeReady, Func<IntPtr, bool, bool, bool> beforeReveal)
         {
             this.appRoot = appRoot;
             this.themeReady = themeReady;
+            this.beforeReveal = beforeReveal;
             CloseReason = "none";
             Text = "伊涅芙 · Antigravity";
             BackColor = Color.Black;
@@ -59,7 +64,8 @@ namespace Ineffa
             AutoScaleMode = AutoScaleMode.None;
             ShowInTaskbar = false;
             KeyPreview = true;
-            Bounds = TargetBounds(profileDir);
+            Bounds = TargetBounds(profileDir, boundsCachePath);
+            initialLocation = Location;
             KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Finish("skip", false); };
             view.Dock = DockStyle.Fill;
             view.DefaultBackgroundColor = Color.Transparent;
@@ -80,10 +86,50 @@ namespace Ineffa
             [DataMember(Name = "isMaximized")] public bool IsMaximized { get; set; }
         }
 
-        /// <summary>Antigravity remembers its bounds in DIPs; convert them to physical pixels.</summary>
-        static Rectangle TargetBounds(string profileDir)
+        [DataContract]
+        sealed class PhysicalBounds
         {
+            [DataMember(Name = "left")] public int Left { get; set; }
+            [DataMember(Name = "top")] public int Top { get; set; }
+            [DataMember(Name = "right")] public int Right { get; set; }
+            [DataMember(Name = "bottom")] public int Bottom { get; set; }
+            [DataMember(Name = "isMaximized")] public bool IsMaximized { get; set; }
+        }
+
+        static Rectangle ClampToWorkArea(Rectangle physical, bool isMaximized)
+        {
+            var area = Screen.FromRectangle(physical).WorkingArea;
+            if (isMaximized) return area;
+            if (physical.Width >= 320 && physical.Height >= 200 && area.IntersectsWith(physical))
+            {
+                int w = Math.Min(area.Width, physical.Width), h = Math.Min(area.Height, physical.Height);
+                return new Rectangle(Math.Max(area.Left, Math.Min(physical.Left, area.Right - w)),
+                                     Math.Max(area.Top, Math.Min(physical.Top, area.Bottom - h)), w, h);
+            }
             var screen = Screen.FromPoint(Cursor.Position).WorkingArea;
+            int width = (int)(screen.Width * .72), height = (int)(screen.Height * .78);
+            return new Rectangle(screen.Left + (screen.Width - width) / 2, screen.Top + (screen.Height - height) / 2, width, height);
+        }
+
+        /// <summary>Prefer exact physical ExtendedFrame bounds captured on the previous run; fall back to Antigravity's DIP window_state.json.</summary>
+        static Rectangle TargetBounds(string profileDir, string boundsCachePath)
+        {
+            if (!string.IsNullOrEmpty(boundsCachePath) && File.Exists(boundsCachePath))
+            {
+                try
+                {
+                    using (var stream = new FileStream(boundsCachePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    {
+                        var cached = (PhysicalBounds)new DataContractJsonSerializer(typeof(PhysicalBounds)).ReadObject(stream);
+                        if (cached != null && cached.Right - cached.Left >= 320 && cached.Bottom - cached.Top >= 200)
+                        {
+                            var rect = new Rectangle(cached.Left, cached.Top, cached.Right - cached.Left, cached.Bottom - cached.Top);
+                            return ClampToWorkArea(rect, cached.IsMaximized);
+                        }
+                    }
+                }
+                catch (Exception) { }
+            }
             try
             {
                 string path = Path.Combine(profileDir, "window_state.json");
@@ -93,20 +139,14 @@ namespace Ineffa
                     if (saved != null && saved.Width >= 320 && saved.Height >= 200)
                     {
                         double scale = Native.ScaleAt(new Point(saved.X + saved.Width / 2, saved.Y + saved.Height / 2));
-                        var dip = new Rectangle(saved.X, saved.Y, saved.Width, saved.Height);
-                        var physical = new Rectangle((int)(dip.X * scale), (int)(dip.Y * scale), (int)(dip.Width * scale), (int)(dip.Height * scale));
-                        var area = Screen.FromRectangle(physical).WorkingArea;
-                        if (saved.IsMaximized) return area;
-                        if (area.IntersectsWith(physical))
-                        {
-                            int w = Math.Min(area.Width, physical.Width), h = Math.Min(area.Height, physical.Height);
-                            return new Rectangle(Math.Max(area.Left, Math.Min(physical.Left, area.Right - w)),
-                                                 Math.Max(area.Top, Math.Min(physical.Top, area.Bottom - h)), w, h);
-                        }
+                        var physical = new Rectangle((int)Math.Round(saved.X * scale), (int)Math.Round(saved.Y * scale),
+                                                     (int)Math.Round(saved.Width * scale), (int)Math.Round(saved.Height * scale));
+                        return ClampToWorkArea(physical, saved.IsMaximized);
                     }
                 }
             }
             catch (Exception) { }
+            var screen = Screen.FromPoint(Cursor.Position).WorkingArea;
             int width = (int)(screen.Width * .72), height = (int)(screen.Height * .78);
             return new Rectangle(screen.Left + (screen.Width - width) / 2, screen.Top + (screen.Height - height) / 2, width, height);
         }
@@ -190,6 +230,8 @@ namespace Ineffa
                     {
                         Native.ReleaseCapture();
                         Native.SendMessage(Handle, 0x00A1, (IntPtr)2, IntPtr.Zero); // WM_NCLBUTTONDOWN, HTCAPTION
+                        if (Math.Abs(Location.X - initialLocation.X) > 2 || Math.Abs(Location.Y - initialLocation.Y) > 2)
+                            userDragged = true;
                     }
                     break;
             }
@@ -199,6 +241,16 @@ namespace Ineffa
         {
             if (closing) return;
             long now = age.ElapsedMilliseconds;
+            if (prepareClock.IsRunning)
+            {
+                if (prepareClock.ElapsedMilliseconds >= PrepareRevealMs)
+                {
+                    prepareClock.Stop();
+                    Exec("window.revealOpening()");
+                    revealClock.Start();
+                }
+                return;
+            }
             if (revealClock.IsRunning)
             {
                 if (revealClock.ElapsedMilliseconds >= RevealMs) CloseNow();
@@ -215,15 +267,37 @@ namespace Ineffa
             }
         }
 
+        bool NotifyBeforeReveal(bool animate)
+        {
+            if (revealPrepared) return false;
+            revealPrepared = true;
+            if (beforeReveal != null)
+            {
+                try { return beforeReveal(IsHandleCreated ? Handle : IntPtr.Zero, animate, userDragged); }
+                catch (Exception) { }
+            }
+            return false;
+        }
+
         void Finish(string reason, bool animate)
         {
-            if (revealClock.IsRunning || closing) return;
+            if (prepareClock.IsRunning || revealClock.IsRunning || closing) return;
             CloseReason = reason;
             Log.Write("opening-finish", "reason", reason, "ms", age.ElapsedMilliseconds);
+            bool revealedHeldWindow = NotifyBeforeReveal(animate);
             if (animate && playing && !quiet)
             {
-                Exec("window.revealOpening()");
-                revealClock.Start();
+                if (revealedHeldWindow)
+                {
+                    // Give Chromium a brief window to paint behind this still-opaque TopMost overlay
+                    // before the 440 ms dissolve begins.
+                    prepareClock.Start();
+                }
+                else
+                {
+                    Exec("window.revealOpening()");
+                    revealClock.Start();
+                }
                 timer.Interval = 16;
             }
             else CloseNow();
@@ -233,6 +307,7 @@ namespace Ineffa
         {
             if (closing) return;
             closing = true;
+            NotifyBeforeReveal(false);
             timer.Stop();
             TopMost = false;
             Close();

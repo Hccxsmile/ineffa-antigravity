@@ -1294,7 +1294,8 @@ async function ineffaRuntime(boot) {
     const artSettled = !frame.querySelector('.ia-art') || (artSince && now - artSince > 750);
     // 'other' (settings, a first-run dialog...) is accepted once it has held for a while.
     const routeSettled = s.route && now - routeSince > (s.route === 'other' ? 2000 : 500);
-    if ((s.composer && artSettled && routeSettled) || ++announceTries > 60) {
+    const surfaceReady = s.composer || (s.route === 'other' && routeSettled);
+    if ((surfaceReady && artSettled && routeSettled) || ++announceTries > 60) {
       bootTrace?.push(`ready@${Math.round(now)}`, `art@${Math.round(artSince)}`);
       notifyHost({ type: 'ready', status: s });
     }

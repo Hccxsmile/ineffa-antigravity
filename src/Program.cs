@@ -23,7 +23,7 @@ namespace Ineffa
     /// </summary>
     internal static class Program
     {
-        public const string Version = "2.0.2";
+        public const string Version = "2.0.3";
         const string Title = "伊涅芙 · Antigravity";
         public static readonly string DataDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IneffaAntigravity");
@@ -195,13 +195,20 @@ namespace Ineffa
             OpeningWindow opening = null;
             bool openingAllowed = !noOpening && !File.Exists(Path.Combine(DataDir, "no-opening"))
                                   && File.Exists(Path.Combine(appRoot, "web", "opening.html"));
+            string boundsCachePath = fixture ? null : Path.Combine(DataDir, "last-window-bounds.json");
             Injector injector = null;
+            ClientWindowGuard holdGuard = null;
+            Process client = null;
+            Func<IntPtr, bool, bool, bool> beforeReveal = (overlayHwnd, animate, dragged) =>
+            {
+                return holdGuard != null && holdGuard.RevealUnderOpening(overlayHwnd, !hiddenClient, dragged, boundsCachePath);
+            };
             if (openingAllowed)
             {
                 try
                 {
                     Application.EnableVisualStyles();
-                    opening = new OpeningWindow(appRoot, profileDir, () => injector != null && injector.Ready.IsSet);
+                    opening = new OpeningWindow(appRoot, profileDir, boundsCachePath, () => injector != null && injector.Ready.IsSet, beforeReveal);
                     opening.Show();
                 }
                 catch (Exception ex)
@@ -221,20 +228,23 @@ namespace Ineffa
                     .Concat(fixture ? new[] { "--user-data-dir=" + profileDir } : new string[0])
                     .Concat(passThrough)),
             };
-            Process client = Process.Start(startInfo);
+            client = Process.Start(startInfo);
             Log.Write("client-started", "clientPid", client.Id);
+            if (opening != null && !hiddenClient)
+            {
+                holdGuard = new ClientWindowGuard(client);
+            }
 
             injector = new Injector(client, profileDir, appRoot, payload, startedUtc);
             var cancel = new CancellationTokenSource();
             var context = new ApplicationContext();
-            bool openingClosed = opening == null;
             Action enterWorkbench = () => injector.Broadcast("window.__INEFFA__ && window.__INEFFA__.enter()");
 
             injector.Note += note =>
             {
                 if (note != "ready") return;
                 if (opening == null) enterWorkbench();
-                if (exitWhenReady) { Thread.Sleep(600); cancel.Cancel(); }
+                if (exitWhenReady) { Thread.Sleep(900); cancel.Cancel(); }
             };
             if (opening != null)
             {
@@ -243,9 +253,16 @@ namespace Ineffa
                 // workbench the user can already see made everything blink out and back in.
                 opening.FormClosed += (s, e) =>
                 {
-                    openingClosed = true;
                     Log.Write("opening-closed", "reason", opening.CloseReason);
-                    FocusClient(client);
+                    if (holdGuard != null)
+                    {
+                        holdGuard.ReleaseAndFocus(!hiddenClient, boundsCachePath);
+                    }
+                    else if (!hiddenClient)
+                    {
+                        FocusClient(client);
+                        SaveLastWindowBounds(client, IntPtr.Zero, boundsCachePath);
+                    }
                 };
             }
 
@@ -256,7 +273,8 @@ namespace Ineffa
                 // Keep the session (and its mutex) until the client is gone.
                 while (!cancel.IsCancellationRequested && !client.HasExited)
                 {
-                    try { await Task.Delay(1000, cancel.Token).ConfigureAwait(false); } catch (TaskCanceledException) { }
+                    if (!hiddenClient) SaveLastWindowBounds(client, IntPtr.Zero, boundsCachePath);
+                    try { await Task.Delay(5000, cancel.Token).ConfigureAwait(false); } catch (TaskCanceledException) { }
                 }
             });
             work.ContinueWith(t =>
@@ -270,8 +288,19 @@ namespace Ineffa
                 if (!injector.Ready.IsSet) Log.Write("theme-not-ready-20s");
             });
 
-            Application.Run(context);
-            if (opening != null && !opening.IsDisposed) opening.Dispose();
+            try
+            {
+                Application.Run(context);
+            }
+            finally
+            {
+                if (holdGuard != null)
+                {
+                    holdGuard.ReleaseAndFocus(!hiddenClient, boundsCachePath);
+                    holdGuard.Dispose();
+                }
+                if (opening != null && !opening.IsDisposed) opening.Dispose();
+            }
 
             if (exitWhenReady)
             {
@@ -405,17 +434,180 @@ namespace Ineffa
             using (Process.Start(info)) { }
         }
 
+        static string lastBoundsKey;
+
+        static void SaveLastWindowBounds(Process client, IntPtr hintHwnd, string boundsCachePath)
+        {
+            if (string.IsNullOrEmpty(boundsCachePath) || client == null) return;
+            try
+            {
+                if (client.HasExited) return;
+                uint pid = unchecked((uint)client.Id);
+                IntPtr hwnd = Native.IsWindowValid(hintHwnd) ? hintHwnd : Native.FindMainWindow(pid);
+                Native.WindowBounds b;
+                if (hwnd == IntPtr.Zero || !Native.TryGetWindowBounds(hwnd, out b)) return;
+                string key = b.Left + "," + b.Top + "," + b.Right + "," + b.Bottom + "," + b.IsMaximized;
+                if (key == lastBoundsKey) return;
+                lastBoundsKey = key;
+                Directory.CreateDirectory(Path.GetDirectoryName(boundsCachePath));
+                string json = string.Format("{{\"left\":{0},\"top\":{1},\"right\":{2},\"bottom\":{3},\"isMaximized\":{4}}}",
+                    b.Left, b.Top, b.Right, b.Bottom, b.IsMaximized ? "true" : "false");
+                File.WriteAllText(boundsCachePath, json, new UTF8Encoding(false));
+            }
+            catch (Exception) { }
+        }
+
+        sealed class ClientWindowGuard : IDisposable
+        {
+            const uint EventObjectShow = 0x8002;
+            const uint EventSystemForeground = 0x0003;
+            const uint WinEventOutOfContext = 0x0000;
+
+            readonly Process client;
+            readonly uint ownerPid;
+            readonly object gate = new object();
+            Native.WinEventDelegate winEventCb;
+            Thread hookThread;
+            ApplicationContext hookContext;
+            volatile bool holding = true;
+            volatile bool revealed;
+            volatile bool disposed;
+            IntPtr heldHwnd;
+            int hideCount;
+
+            public ClientWindowGuard(Process client)
+            {
+                this.client = client;
+                ownerPid = unchecked((uint)client.Id);
+                Start();
+            }
+
+            void SuppressIfNeeded(IntPtr hwnd)
+            {
+                if (!holding || hwnd == IntPtr.Zero) return;
+                if (!Native.IsMainCandidate(hwnd, ownerPid)) return;
+                if (heldHwnd == IntPtr.Zero) heldHwnd = hwnd;
+                if (Native.IsWindowVisibleSafe(hwnd))
+                {
+                    Native.HideWindow(hwnd);
+                    int count = Interlocked.Increment(ref hideCount);
+                    if (count == 1) Log.Write("client-window-held", "hwnd", hwnd.ToInt64());
+                }
+            }
+
+            void Start()
+            {
+                hookThread = new Thread(() =>
+                {
+                    IntPtr showHook = IntPtr.Zero, fgHook = IntPtr.Zero;
+                    System.Windows.Forms.Timer poll = null;
+                    var ctx = new ApplicationContext();
+                    lock (gate)
+                    {
+                        if (!holding) return;
+                        hookContext = ctx;
+                    }
+                    try
+                    {
+                        winEventCb = (hook, evt, hwnd, idObj, idChild, tid, time) =>
+                        {
+                            if (!holding) return;
+                            if (evt == EventObjectShow && (idObj != 0 || idChild != 0)) return;
+                            SuppressIfNeeded(hwnd);
+                        };
+                        showHook = Native.SetWinEventHook(EventObjectShow, EventObjectShow, IntPtr.Zero, winEventCb, ownerPid, 0, WinEventOutOfContext);
+                        fgHook = Native.SetWinEventHook(EventSystemForeground, EventSystemForeground, IntPtr.Zero, winEventCb, ownerPid, 0, WinEventOutOfContext);
+                        poll = new System.Windows.Forms.Timer { Interval = 10 };
+                        poll.Tick += (s, e) =>
+                        {
+                            if (!holding || client.HasExited)
+                            {
+                                poll.Stop();
+                                ctx.ExitThread();
+                                return;
+                            }
+                            SuppressIfNeeded(Native.FindMainWindow(ownerPid));
+                        };
+                        poll.Start();
+                        SuppressIfNeeded(Native.FindMainWindow(ownerPid));
+                        Application.Run(ctx);
+                    }
+                    catch (Exception) { }
+                    finally
+                    {
+                        if (poll != null) { try { poll.Stop(); poll.Dispose(); } catch (Exception) { } }
+                        if (showHook != IntPtr.Zero) { try { Native.UnhookWinEvent(showHook); } catch (Exception) { } }
+                        if (fgHook != IntPtr.Zero) { try { Native.UnhookWinEvent(fgHook); } catch (Exception) { } }
+                        lock (gate) { if (ReferenceEquals(hookContext, ctx)) hookContext = null; }
+                        try { ctx.Dispose(); } catch (Exception) { }
+                    }
+                })
+                {
+                    IsBackground = true,
+                    Name = "IneffaColdStartGuard"
+                };
+                hookThread.SetApartmentState(ApartmentState.STA);
+                hookThread.Start();
+            }
+
+            void StopHold()
+            {
+                holding = false;
+                ApplicationContext ctx;
+                lock (gate) { ctx = hookContext; }
+                if (ctx != null) { try { ctx.ExitThread(); } catch (Exception) { } }
+                try { if (hookThread != null && hookThread.IsAlive) hookThread.Join(300); } catch (Exception) { }
+            }
+
+            public bool RevealUnderOpening(IntPtr overlayHwnd, bool shouldShow, bool userDragged, string boundsCachePath)
+            {
+                StopHold();
+                if (!shouldShow || revealed) return false;
+                revealed = true;
+                try
+                {
+                    if (client.HasExited) return false;
+                    IntPtr target = Native.IsWindowValid(heldHwnd) ? heldHwnd : Native.FindMainWindow(ownerPid);
+                    if (target != IntPtr.Zero)
+                    {
+                        if (overlayHwnd != IntPtr.Zero) Native.AlignWindowsForReveal(overlayHwnd, target, userDragged);
+                        SaveLastWindowBounds(client, target, boundsCachePath);
+                        Native.RevealWindowNoActivate(target);
+                        Log.Write("client-window-revealed", "hwnd", target.ToInt64(), "heldCount", hideCount, "dragged", userDragged);
+                        return hideCount > 0;
+                    }
+                }
+                catch (Exception) { }
+                return false;
+            }
+
+            public void ReleaseAndFocus(bool shouldShow, string boundsCachePath)
+            {
+                StopHold();
+                if (!shouldShow) return;
+                try
+                {
+                    if (client.HasExited) return;
+                    IntPtr target = Native.IsWindowValid(heldHwnd) ? heldHwnd : Native.FindMainWindow(ownerPid);
+                    Native.BringToFront(ownerPid, target);
+                    SaveLastWindowBounds(client, target, boundsCachePath);
+                }
+                catch (Exception) { }
+            }
+
+            public void Dispose()
+            {
+                if (disposed) return;
+                disposed = true;
+                StopHold();
+            }
+        }
+
         static void FocusClient(Process client)
         {
             try
             {
-                client.Refresh();
-                IntPtr hwnd = client.MainWindowHandle;
-                if (hwnd != IntPtr.Zero)
-                {
-                    Native.AllowSetForegroundWindow(client.Id);
-                    Native.SetForegroundWindow(hwnd);
-                }
+                Native.BringToFront(unchecked((uint)client.Id), IntPtr.Zero);
             }
             catch (Exception) { }
         }
